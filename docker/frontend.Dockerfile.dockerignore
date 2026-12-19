@@ -1,0 +1,16 @@
+.git
+.github
+.agents
+.idea
+.vscode
+design
+docs
+node_modules
+.next
+out
+coverage
+*.log
+.env
+.env.*
+README.md
+AGENTS.md

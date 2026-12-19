@@ -1,0 +1,8 @@
+[submodule "frontend"]
+	path = frontend
+	url = https://github.com/tuananhit68/omnibid-frontend.git
+	branch = main
+[submodule "backend"]
+	path = backend
+	url = https://github.com/Kiii0512/omnibid-backend.git
+	branch = main

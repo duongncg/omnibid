@@ -1,0 +1,26 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Logs & temp files
+*.log
+*.tmp
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE / Editors
+.idea/
+.vscode/
+*.iml
+
+# Backups / DB dumps
+*.sql
+*.dump
+*.bak
+backups/
