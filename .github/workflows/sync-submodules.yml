@@ -1,0 +1,92 @@
+name: Sync Submodules & Deploy
+
+on:
+  schedule:
+    # Kiểm tra code mới từ 2 repo gốc mỗi 30 phút (UTC)
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: omnibid-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync frontend & backend submodules
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      backend_changed: ${{ steps.check.outputs.backend_changed }}
+      frontend_changed: ${{ steps.check.outputs.frontend_changed }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update submodules to latest upstream main
+        id: check
+        run: |
+          set -euo pipefail
+          git submodule sync
+          git submodule update --init --depth 1 frontend backend
+          git submodule update --remote frontend backend
+
+          CHANGED_FILES="$(git diff --name-only)"
+          BACKEND_CHANGED=false
+          FRONTEND_CHANGED=false
+
+          if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^backend$'; then
+            BACKEND_CHANGED=true
+          fi
+          if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^frontend$'; then
+            FRONTEND_CHANGED=true
+          fi
+
+          if [ "$BACKEND_CHANGED" = "false" ] && [ "$FRONTEND_CHANGED" = "false" ]; then
+            echo "No upstream changes detected."
+            {
+              echo "changed=false"
+              echo "backend_changed=false"
+              echo "frontend_changed=false"
+              echo "sha=$(git rev-parse HEAD)"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend backend
+
+          MSG="chore: sync"
+          if [ "$BACKEND_CHANGED" = "true" ]; then MSG="$MSG backend"; fi
+          if [ "$FRONTEND_CHANGED" = "true" ]; then MSG="$MSG frontend"; fi
+
+          git commit -m "$MSG"
+          git push origin HEAD:main
+
+          NEW_SHA="$(git rev-parse HEAD)"
+          echo "Pushed $NEW_SHA ($MSG)"
+          {
+            echo "changed=true"
+            echo "backend_changed=$BACKEND_CHANGED"
+            echo "frontend_changed=$FRONTEND_CHANGED"
+            echo "sha=$NEW_SHA"
+          } >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Build & Deploy updated submodules
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit
+    with:
+      target_ref: ${{ needs.sync.outputs.sha }}
+      build_backend: ${{ needs.sync.outputs.backend_changed == 'true' }}
+      build_frontend: ${{ needs.sync.outputs.frontend_changed == 'true' }}

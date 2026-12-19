@@ -173,7 +173,77 @@ docker image prune -f
 
 ---
 
-## 6. Lộ trình tiếp theo (sau khi chạy ổn trong mạng LAN)
+## 6. Tự động hóa CI/CD (GitHub Actions + GHCR + Tailscale)
 
-1. Cài **Tailscale** trên Ubuntu Server và Windows để truy cập từ xa an toàn (cập nhật `CORS_ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL` theo IP Tailscale rồi rebuild frontend).
-2. Tự động đồng bộ submodule và triển khai bằng **GitHub Actions** (có thể build image trên GitHub runner rồi pull về Ubuntu Server để tiết kiệm RAM/CPU).
+Hệ thống đã có sẵn 2 workflow trong `.github/workflows/`:
+
+- **`sync-submodules.yml`**: tự động kiểm tra commit mới từ `omnibid-frontend` và `omnibid-backend` mỗi **30 phút** (hoặc chạy tay). Nếu có commit mới → tự cập nhật submodule, commit/push lên `main` và gọi `deploy.yml`.
+- **`deploy.yml`**: chạy khi `push` vào `main`, khi được `sync-submodules.yml` gọi, hoặc chạy tay. **Build Docker image trên GitHub runner** (không tốn RAM laptop 4 GB), đẩy lên **GHCR** (`ghcr.io/duongncg/omnibid-backend` và `omnibid-frontend`), sau đó kết nối vào `duong-lab` qua **Tailscale** + **SSH** để chạy `docker compose pull && docker compose up -d --no-build`.
+
+### 6.1. Tạo SSH Deploy Key trên Ubuntu Server (`duongadmin@duong-lab`)
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/github_deploy -C "github-actions-omnibid" -N ""
+cat ~/.ssh/github_deploy.pub >> ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys
+cat ~/.ssh/github_deploy   # copy toàn bộ private key -> secret SSH_PRIVATE_KEY
+```
+
+### 6.2. Cấu hình Tailscale ACL & OAuth Client
+
+Vào **Tailscale Admin Console → Access controls**, thêm `tagOwners` và rule cho phép node CI (`tag:ci`) SSH tới `duong-lab` (cổng `22`):
+
+```json
+"tagOwners": {
+  "tag:ci": ["autogroup:admin"]
+},
+"acls": [
+  { "action": "accept", "src": ["autogroup:member"], "dst": ["*:*"] },
+  { "action": "accept", "src": ["tag:ci"], "dst": ["duong-lab:22"] }
+]
+```
+
+*(Nếu ACL hiện tại của bạn đang để mặc định `src: ["*"] -> dst: ["*:*"]` thì chỉ cần thêm `"tagOwners"` hoặc giới hạn chặt như trên.)*
+
+Sau đó vào **Tailscale Admin Console → Settings → OAuth clients → Generate OAuth client**:
+- Scope: **Devices → Core: Write** và **Auth Keys: Write**
+- Tag: **`tag:ci`**
+- Lưu lại **Client ID** (`TS_OAUTH_CLIENT_ID`) và **Client Secret** (`TS_OAUTH_SECRET`).
+
+### 6.3. Thêm Secrets & Variables trên GitHub repo (`duongncg/omnibid`)
+
+Vào **Settings → Secrets and variables → Actions**:
+
+**Repository secrets (bắt buộc):**
+| Tên | Giá trị |
+| --- | --- |
+| `TS_OAUTH_CLIENT_ID` | Client ID từ Tailscale OAuth |
+| `TS_OAUTH_SECRET` | Client Secret từ Tailscale OAuth |
+| `SSH_PRIVATE_KEY` | Nội dung `~/.ssh/github_deploy` |
+
+**Repository variables (tùy chọn – nếu không đặt sẽ dùng mặc định bên phải):**
+| Tên | Mặc định |
+| --- | --- |
+| `DEPLOY_HOST` | `duong-lab` |
+| `DEPLOY_USER` | `duongadmin` |
+| `DEPLOY_PATH` | `~/omnibid` |
+| `NEXT_PUBLIC_API_MODE` | `live` |
+| `NEXT_PUBLIC_API_URL` | `http://duong-lab:8080/api/v1` |
+| `NEXT_PUBLIC_WS_URL` | `ws://duong-lab:8080/ws` |
+| `NEXT_PUBLIC_DEMO_MODE` | `false` |
+
+### 6.4. Chuẩn bị `~/omnibid` trên Ubuntu Server trước lần auto-deploy đầu
+
+Đảm bảo `~/omnibid` không còn chỉnh sửa dở dang (để `git pull --ff-only origin main` không bị chặn):
+
+```bash
+cd ~/omnibid
+git status
+# Nếu có sửa docker-compose.yml thủ công trước đó:
+# git stash
+git pull --ff-only origin main
+```
+
+Sau đó đẩy code lên `main` hoặc vào **Actions → Build & Deploy → Run workflow** để chạy thử lần đầu!
+
+> **Mẹo tiết kiệm thời gian:** trong `deploy.yml` có cơ chế chỉ build lại service có thay đổi (`backend` hoặc `frontend`). Nếu bạn chỉ sửa `docker-compose.yml`, workflow sẽ bỏ qua bước build và chỉ pull cấu hình rồi `docker compose up -d --no-build`.
