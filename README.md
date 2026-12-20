@@ -1,6 +1,6 @@
 # Omnibid – Deployment Repo (Docker Compose + Ubuntu Server)
 
-Repo cá nhân tổng hợp **Frontend** và **Backend** bằng Git Submodule để triển khai thử Omnibid lên **Ubuntu Server** (tối ưu cho laptop Lenovo IdeaPad S340 – RAM 4 GB, CPU i5-1035G4).
+Repo tổng hợp **Frontend** và **Backend** bằng Git Submodule để triển khai Omnibid lên bất kỳ **Ubuntu Server** nào (được tối ưu sẵn cho máy RAM 4 GB).
 
 ## Cấu trúc thư mục
 
@@ -83,14 +83,23 @@ docker compose version
 ### 3.1. Clone repo kèm submodule
 
 ```bash
-git clone --recurse-submodules https://github.com/duongncg/omnibid.git
+git clone --recurse-submodules https://github.com/<owner>/omnibid.git
 cd omnibid
 ```
 
-### 3.2. Xem IP LAN của Ubuntu Server và tạo file `.env`
+### 3.2. Chọn `PUBLIC_HOST` và tạo file `.env`
+
+Nên dùng **hostname** thay vì IP cho `PUBLIC_HOST`. Hostname này vừa là địa chỉ trình duyệt mở, vừa được gắn làm network alias của `backend` trong Docker để Next.js SSR gọi thẳng backend nội bộ:
+
+| Môi trường | Ví dụ `PUBLIC_HOST` | Ghi chú |
+| --- | --- | --- |
+| **Tailscale MagicDNS** | `my-server` (vd `duong-lab`) | Khuyên dùng khi truy cập từ xa; tránh dùng IP `100.x.y.z` vì SSR trong container không tự gọi được (treo ~10 giây/trang) |
+| **Mạng LAN (DNS / mDNS)** | `omnibid.lan` | Hoặc dùng IP LAN nếu container tự gọi được IP đó |
+| **Domain riêng** | `omnibid.example.com` | Nếu dùng HTTPS/reverse proxy, đặt thêm `COOKIE_SECURE=true` và ghi đè `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL`, `CORS_ALLOWED_ORIGINS` |
+
+Tạo `.env`:
 
 ```bash
-hostname -I
 cp .env.example .env
 openssl rand -base64 48   # copy chuỗi này dán vào JWT_SECRET
 nano .env
@@ -98,12 +107,16 @@ nano .env
 
 Các biến **bắt buộc phải sửa** trong `.env`:
 
+- `PUBLIC_HOST` (vd: `duong-lab`, `omnibid.lan`)
 - `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`
 - `JWT_SECRET` (tối thiểu 32 ký tự)
 - `ADMIN_INITIAL_PASSWORD` (bắt buộc đổi khỏi `CHANGE_ME_TO_A_STRONG_PASSWORD`, nếu không backend sẽ tự dừng khi khởi động)
-- `CORS_ALLOWED_ORIGINS` (ví dụ: `http://192.168.1.50:3000,http://localhost:3000`)
-- `NEXT_PUBLIC_API_URL` (ví dụ: `http://192.168.1.50:8080/api/v1`)
-- `NEXT_PUBLIC_WS_URL` (ví dụ: `ws://192.168.1.50:8080/ws`)
+
+Các biến sau **tự suy ra từ `PUBLIC_HOST`** (chỉ cần bỏ comment trong `.env` nếu muốn ghi đè):
+
+- `CORS_ALLOWED_ORIGINS` → `http://${PUBLIC_HOST}:3000,http://localhost:3000`
+- `NEXT_PUBLIC_API_URL` → `http://${PUBLIC_HOST}:8080/api/v1`
+- `NEXT_PUBLIC_WS_URL` → `ws://${PUBLIC_HOST}:8080/ws`
 
 > Tùy chọn: nếu muốn nạp dữ liệu đấu giá mẫu khi khởi động lần đầu, đặt `SPRING_PROFILES_ACTIVE=demo`.
 
@@ -125,11 +138,11 @@ docker stats
 free -h
 ```
 
-Truy cập từ trình duyệt trên Windows (cùng mạng LAN):
+Truy cập từ trình duyệt:
 
-- Frontend: `http://<IP_UBUNTU_SERVER>:3000`
-- Backend Health: `http://<IP_UBUNTU_SERVER>:8080/actuator/health`
-- Swagger UI (khi `SWAGGER_ENABLED=true`): `http://<IP_UBUNTU_SERVER>:8080/swagger-ui.html`
+- Frontend: `http://<PUBLIC_HOST>:3000`
+- Backend Health: `http://<PUBLIC_HOST>:8080/actuator/health`
+- Swagger UI (khi `SWAGGER_ENABLED=true`): `http://<PUBLIC_HOST>:8080/swagger-ui.html`
 
 > Nếu bật tường lửa `ufw` trên Ubuntu Server, chỉ mở cổng 22, 3000, 8080 (không mở 3306):
 > ```bash
@@ -157,7 +170,7 @@ docker compose up -d
 docker image prune -f
 ```
 
-> Lưu ý: nếu bạn đổi `NEXT_PUBLIC_API_URL` hoặc `NEXT_PUBLIC_WS_URL` trong `.env` (ví dụ khi chuyển sang Tailscale IP), cần build lại frontend:
+> Lưu ý: nếu bạn đổi `PUBLIC_HOST`, `NEXT_PUBLIC_API_URL` hoặc `NEXT_PUBLIC_WS_URL` trong `.env`, cần build lại frontend:
 > ```bash
 > docker compose build frontend && docker compose up -d frontend
 > ```
@@ -178,9 +191,9 @@ docker image prune -f
 Hệ thống đã có sẵn 2 workflow trong `.github/workflows/`:
 
 - **`sync-submodules.yml`**: tự động kiểm tra commit mới từ `omnibid-frontend` và `omnibid-backend` mỗi **30 phút** (hoặc chạy tay). Nếu có commit mới → tự cập nhật submodule, commit/push lên `main` và gọi `deploy.yml`.
-- **`deploy.yml`**: chạy khi `push` vào `main`, khi được `sync-submodules.yml` gọi, hoặc chạy tay. **Build Docker image trên GitHub runner** (không tốn RAM laptop 4 GB), đẩy lên **GHCR** (`ghcr.io/duongncg/omnibid-backend` và `omnibid-frontend`), sau đó kết nối vào `duong-lab` qua **Tailscale** + **SSH** để chạy `docker compose pull && docker compose up -d --no-build`.
+- **`deploy.yml`**: chạy khi `push` vào `main`, khi được `sync-submodules.yml` gọi, hoặc chạy tay. **Build Docker image trên GitHub runner** (không tốn RAM server 4 GB), đẩy lên **GHCR** (`ghcr.io/<owner>/omnibid-backend` và `omnibid-frontend`), sau đó kết nối vào server qua **Tailscale** + **SSH**, cập nhật `BACKEND_IMAGE`/`FRONTEND_IMAGE` trong `.env`, rồi chạy `docker compose pull && docker compose up -d --no-build --wait`.
 
-### 6.1. Tạo SSH Deploy Key trên Ubuntu Server (`duongadmin@duong-lab`)
+### 6.1. Tạo SSH Deploy Key trên Ubuntu Server (`<user>@<server>`)
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/github_deploy -C "github-actions-omnibid" -N ""
@@ -191,26 +204,29 @@ cat ~/.ssh/github_deploy   # copy toàn bộ private key -> secret SSH_PRIVATE_K
 
 ### 6.2. Cấu hình Tailscale ACL & OAuth Client
 
-Vào **Tailscale Admin Console → Access controls**, thêm `tagOwners` và rule cho phép node CI (`tag:ci`) SSH tới `duong-lab` (cổng `22`):
+Vào **Tailscale Admin Console → Access controls**, thêm `tagOwners`, `hosts` (IP Tailscale của server) và rule cho phép node CI (`tag:ci`) SSH tới server (cổng `22`):
 
-```json
-"tagOwners": {
-  "tag:ci": ["autogroup:admin"]
-},
-"acls": [
-  { "action": "accept", "src": ["autogroup:member"], "dst": ["*:*"] },
-  { "action": "accept", "src": ["tag:ci"], "dst": ["duong-lab:22"] }
-]
+```jsonc
+{
+  "tagOwners": {
+    "tag:ci": ["autogroup:admin"]
+  },
+  "hosts": {
+    "my-server": "100.x.y.z"
+  },
+  "grants": [
+    { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
+    { "src": ["tag:ci"], "dst": ["my-server"], "ip": ["tcp:22"] }
+  ]
+}
 ```
-
-*(Nếu ACL hiện tại của bạn đang để mặc định `src: ["*"] -> dst: ["*:*"]` thì chỉ cần thêm `"tagOwners"` hoặc giới hạn chặt như trên.)*
 
 Sau đó vào **Tailscale Admin Console → Settings → OAuth clients → Generate OAuth client**:
 - Scope: **Devices → Core: Write** và **Auth Keys: Write**
 - Tag: **`tag:ci`**
 - Lưu lại **Client ID** (`TS_OAUTH_CLIENT_ID`) và **Client Secret** (`TS_OAUTH_SECRET`).
 
-### 6.3. Thêm Secrets & Variables trên GitHub repo (`duongncg/omnibid`)
+### 6.3. Thêm Secrets & Variables trên GitHub repo (`<owner>/omnibid`)
 
 Vào **Settings → Secrets and variables → Actions**:
 
@@ -221,16 +237,17 @@ Vào **Settings → Secrets and variables → Actions**:
 | `TS_OAUTH_SECRET` | Client Secret từ Tailscale OAuth |
 | `SSH_PRIVATE_KEY` | Nội dung `~/.ssh/github_deploy` |
 
-**Repository variables (tùy chọn – nếu không đặt sẽ dùng mặc định bên phải):**
-| Tên | Mặc định |
-| --- | --- |
-| `DEPLOY_HOST` | `duong-lab` |
-| `DEPLOY_USER` | `duongadmin` |
-| `DEPLOY_PATH` | `~/omnibid` |
-| `NEXT_PUBLIC_API_MODE` | `live` |
-| `NEXT_PUBLIC_API_URL` | `http://duong-lab:8080/api/v1` |
-| `NEXT_PUBLIC_WS_URL` | `ws://duong-lab:8080/ws` |
-| `NEXT_PUBLIC_DEMO_MODE` | `false` |
+**Repository variables:**
+| Tên | Bắt buộc | Mặc định / Ghi chú |
+| --- | --- | --- |
+| `PUBLIC_HOST` | Có | Hostname truy cập server (vd: `duong-lab`, `omnibid.lan`). Workflow dừng ngay nếu thiếu. |
+| `DEPLOY_USER` | Có | User SSH trên server (vd: `duongadmin`). Workflow dừng ngay nếu thiếu. |
+| `DEPLOY_HOST` | Không | Mặc định bằng `PUBLIC_HOST` (đặt IP Tailscale nếu runner không phân giải MagicDNS) |
+| `DEPLOY_PATH` | Không | `~/omnibid` |
+| `NEXT_PUBLIC_API_MODE` | Không | `live` |
+| `NEXT_PUBLIC_API_URL` | Không | `http://${PUBLIC_HOST}:8080/api/v1` |
+| `NEXT_PUBLIC_WS_URL` | Không | `ws://${PUBLIC_HOST}:8080/ws` |
+| `NEXT_PUBLIC_DEMO_MODE` | Không | `false` |
 
 ### 6.4. Chuẩn bị `~/omnibid` trên Ubuntu Server trước lần auto-deploy đầu
 
